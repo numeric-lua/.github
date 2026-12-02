@@ -71,6 +71,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          fetch-tags: true
 
       - name: Resolve the version
         id: version
@@ -134,8 +135,11 @@ jobs:
           fi
 
           if [ "$EVENT_NAME" = "push" ]; then
-            if [ "$(git cat-file -t "$TAG" 2>/dev/null || true)" != "tag" ]; then
-              echo "release: $TAG must be an annotated tag" >&2
+            # checkout only fetches tags with fetch-tags: true; without the
+            # local ref this check cannot tell an annotated tag from a branch.
+            type="$(git cat-file -t "refs/tags/$TAG" 2>/dev/null || true)"
+            if [ "$type" != "tag" ]; then
+              echo "release: refs/tags/$TAG is '${type:-missing}', not an annotated tag" >&2
               exit 1
             fi
             git fetch --quiet origin main
