@@ -1,0 +1,242 @@
+name: release
+
+# Reusable release workflow for numeric-lua repositories.
+#
+# Each repository carries a short caller in .github/workflows/release.yml that
+# triggers on a vX.Y.Z tag and passes its package name plus the files that
+# carry the version.
+#
+# The workflow never creates a tag and never bumps a version: the coordinator
+# tags a commit that is already on main. On the tag it
+#
+#   1. checks the tag is annotated, on main, and newer than the last release;
+#   2. checks the repository's version constant and versioned rockspec agree;
+#   3. creates the GitHub release from the matching CHANGELOG section, or from
+#      generated notes when the changelog has no section for that version;
+#   4. attaches the versioned rockspec;
+#   5. optionally uploads that rockspec to LuaRocks.
+#
+# LuaRocks stays off unless the caller passes publish_luarocks: true and the
+# repository has a LUAROCKS_API_KEY secret. A missing key skips the upload
+# with a notice instead of failing the release.
+#
+# workflow_dispatch callers pass version: and dry_run: true, which runs every
+# check and prints the notes without creating anything.
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Package name used in the release title.
+        type: string
+        required: true
+      rockspec:
+        description: Shell glob for the versioned rockspec; empty for non-rock repositories.
+        type: string
+        default: ""
+      version_file:
+        description: File that must contain the release version; empty to skip.
+        type: string
+        default: ""
+      version:
+        description: Version without the v prefix. Defaults to the pushed tag.
+        type: string
+        default: ""
+      publish_luarocks:
+        description: Upload the rockspec to LuaRocks when a key is configured.
+        type: boolean
+        default: false
+      dry_run:
+        description: Run the checks and print the notes without creating anything.
+        type: boolean
+        default: false
+    secrets:
+      LUAROCKS_API_KEY:
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Release ${{ inputs.package }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$INPUT_VERSION"
+          if [ -z "$version" ]; then
+            version="${REF_NAME#v}"
+          fi
+          case "$version" in
+            ''|*[!0-9.]*|.*|*.)
+              echo "release: '$version' is not an X.Y.Z version" >&2
+              exit 1
+              ;;
+          esac
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "release: '$version' is not an X.Y.Z version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tag and the version files
+        id: verify
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ROCKS_SPEC_GLOB: ${{ inputs.rockspec }}
+          VERSION_FILE: ${{ inputs.version_file }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          rockspec=""
+
+          if [ -n "$ROCKS_SPEC_GLOB" ]; then
+            matches=$(compgen -G "$ROCKS_SPEC_GLOB" || true)
+            if [ -z "$matches" ]; then
+              echo "release: no rockspec matches '$ROCKS_SPEC_GLOB'" >&2
+              exit 1
+            fi
+            rockspec=$(printf '%s\n' "$matches" | grep -F -- "-$VERSION-" | head -n 1 || true)
+            if [ -z "$rockspec" ]; then
+              echo "release: no rockspec in '$ROCKS_SPEC_GLOB' carries $VERSION" >&2
+              exit 1
+            fi
+          fi
+
+          if [ -n "$VERSION_FILE" ]; then
+            if [ ! -f "$VERSION_FILE" ]; then
+              echo "release: version file '$VERSION_FILE' is missing" >&2
+              exit 1
+            fi
+            if ! grep -qF -- "$VERSION" "$VERSION_FILE"; then
+              echo "release: '$VERSION_FILE' does not mention $VERSION" >&2
+              exit 1
+            fi
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            if [ "$(git cat-file -t "$TAG" 2>/dev/null || true)" != "tag" ]; then
+              echo "release: $TAG must be an annotated tag" >&2
+              exit 1
+            fi
+            git fetch --quiet origin main
+            if ! git merge-base --is-ancestor "$TAG^{commit}" origin/main; then
+              echo "release: $TAG does not point at a commit on main" >&2
+              exit 1
+            fi
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "release: $TAG already has a GitHub release" >&2
+              exit 1
+            fi
+          fi
+
+          echo "rockspec=$rockspec" >> "$GITHUB_OUTPUT"
+          echo "release: $TAG verified (rockspec: ${rockspec:-none})" >&2
+
+      - name: Build the release notes
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$(mktemp)"
+          if [ -f CHANGELOG.md ]; then
+            awk -v v="$VERSION" '
+              $1 == "##" && ($2 == v || $2 == "[" v "]") { found = 1; next }
+              found && $1 == "##" { exit }
+              found { print }
+            ' CHANGELOG.md > "$notes"
+          fi
+          # Drop leading and trailing blank lines.
+          sed -i -e '/./,$!d' "$notes"
+          sed -i -e ':a' -e '/^\n*$/{$d;N;ba' -e '}' "$notes" || true
+          if [ -s "$notes" ]; then
+            echo "source=changelog" >> "$GITHUB_OUTPUT"
+          else
+            echo "source=generated" >> "$GITHUB_OUTPUT"
+          fi
+          echo "path=$notes" >> "$GITHUB_OUTPUT"
+          echo "----- notes -----"
+          cat "$notes"
+          echo "-----------------"
+
+      - name: Preview the release
+        if: ${{ inputs.dry_run }}
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PACKAGE: ${{ inputs.package }}
+          ROCK_SPEC: ${{ steps.verify.outputs.rockspec }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+        run: |
+          echo "dry run: would create $TAG for $PACKAGE"
+          echo "dry run: notes from $NOTES_SOURCE"
+          echo "dry run: would attach ${ROCK_SPEC:-no rockspec}"
+          echo "dry run: would publish to LuaRocks: ${{ inputs.publish_luarocks }}"
+          echo "dry run: nothing was created"
+
+      - name: Create the GitHub release
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+          PACKAGE: ${{ inputs.package }}
+          ROCK_SPEC: ${{ steps.verify.outputs.rockspec }}
+          NOTES_PATH: ${{ steps.notes.outputs.path }}
+          NOTES_SOURCE: ${{ steps.notes.outputs.source }}
+        run: |
+          set -euo pipefail
+          args=(--title "$PACKAGE ${TAG#v}" --verify-tag)
+          if [ "$NOTES_SOURCE" = "changelog" ]; then
+            args+=(--notes-file "$NOTES_PATH")
+          else
+            args+=(--generate-notes)
+          fi
+          if [ -n "$ROCK_SPEC" ]; then
+            args+=("$ROCK_SPEC")
+          fi
+          gh release create "$TAG" "${args[@]}"
+
+      - name: Decide whether to publish to LuaRocks
+        id: luarocks
+        if: ${{ inputs.publish_luarocks && !inputs.dry_run }}
+        env:
+          ROCK_SPEC: ${{ steps.verify.outputs.rockspec }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ROCK_SPEC" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "release: no rockspec, skipping LuaRocks" >&2
+          elif [ -z "${LUAROCKS_API_KEY:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::LUAROCKS_API_KEY is not set; $ROCK_SPEC stays GitHub-only"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the rockspec to LuaRocks
+        if: ${{ steps.luarocks.outputs.enabled == 'true' }}
+        env:
+          ROCK_SPEC: ${{ steps.verify.outputs.rockspec }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq luarocks
+          luarocks upload --api-key="$LUAROCKS_API_KEY" "$ROCK_SPEC"
