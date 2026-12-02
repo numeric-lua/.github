@@ -136,11 +136,16 @@ jobs:
 
           if [ "$EVENT_NAME" = "push" ]; then
             # checkout only fetches tags with fetch-tags: true; without the
-            # local ref this check cannot tell an annotated tag from a branch.
+            # local ref this check cannot tell a tag from a branch.
             type="$(git cat-file -t "refs/tags/$TAG" 2>/dev/null || true)"
-            if [ "$type" != "tag" ]; then
-              echo "release: refs/tags/$TAG is '${type:-missing}', not an annotated tag" >&2
+            if [ -z "$type" ]; then
+              echo "release: refs/tags/$TAG is missing; checkout did not fetch it" >&2
               exit 1
+            fi
+            if [ "$type" != "tag" ]; then
+              # Annotated tags carry the release message, but lightweight tags
+              # are accepted: the commit on main is what ships.
+              echo "::warning::release: $TAG is a lightweight tag; annotated tags are preferred"
             fi
             git fetch --quiet origin main
             if ! git merge-base --is-ancestor "$TAG^{commit}" origin/main; then

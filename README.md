@@ -30,9 +30,11 @@ git push origin v0.35.0
 
 On the tag the workflow:
 
-1. rejects lightweight tags, tags whose commit is not on `main`, tags that
-   already have a release, and tags whose version disagrees with the
-   repository's version constant or versioned rockspec;
+1. rejects tags whose commit is not on `main`, tags that already have a
+   release, and tags whose version disagrees with the repository's version
+   constant or versioned rockspec; a lightweight tag is accepted with a
+   warning (annotated tags are preferred because they carry the release
+   message);
 2. creates the GitHub release from the matching `CHANGELOG.md` section, falling
    back to generated notes when the changelog has no section for that version
    (`lua-notebooks` is the current example);
