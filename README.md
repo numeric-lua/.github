@@ -39,9 +39,10 @@ On the tag the workflow:
    back to generated notes when the changelog has no section for that version
    (`lua-notebooks` is the current example);
 3. attaches the versioned rockspec;
-4. uploads that rockspec to LuaRocks only when the caller passes
-   `publish_luarocks: true` **and** the repository has a `LUAROCKS_API_KEY`
-   secret. Without the key the step is skipped with a notice instead of failing.
+4. uploads that rockspec to LuaRocks when the organization secret
+   `LUAROCKS_API_KEY` is visible to the repository. The callers already pass
+   `publish_luarocks: true`; without the secret the step is skipped with a
+   notice instead of failing.
 
 Every caller also exposes a manual dispatch. It requires `version:` and
 defaults to `dry_run: true`, which runs all the checks and prints the notes
@@ -55,16 +56,22 @@ gh workflow run release.yml -f version=0.35.0 -f dry_run=false
 The second form is equivalent to pushing the tag and is only for recovering a
 release that a tag push could not create.
 
+`publish_only: true` skips the GitHub release entirely and only (re)uploads the
+versioned rockspec to LuaRocks. Use it when the release exists but the package
+does not — for example after the secret was added late:
+
+```sh
+gh workflow run release.yml -f version=0.35.0 -f publish_only=true -f dry_run=false
+```
+
 ### Enabling LuaRocks
 
-Per repository that publishes a rock:
-
-1. add a repository secret `LUAROCKS_API_KEY` (never a file in the repository);
-2. set `publish_luarocks: true` in that repository's release caller.
-
-`luar` is not a rock and leaves both unset. A release never modifies an
-existing LuaRocks version: LuaRocks rejects a duplicate upload, and the
-workflow does not pass `--force`.
+One organization secret, `LUAROCKS_API_KEY`, with the key from
+`~/.luarocks/upload_config.lua` (never a file in a repository), visible to the
+library repositories. The callers already set `publish_luarocks: true`;
+`luar` is not a rock and leaves it off. A release never modifies an existing
+LuaRocks version: LuaRocks rejects a duplicate upload, and the workflow does not
+pass `--force`.
 
 ### What stays manual
 

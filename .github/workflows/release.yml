@@ -46,6 +46,10 @@ on:
         description: Upload the rockspec to LuaRocks when a key is configured.
         type: boolean
         default: false
+      publish_only:
+        description: Skip the GitHub release and only (re)upload the rockspec to LuaRocks.
+        type: boolean
+        default: false
       dry_run:
         description: Run the checks and print the notes without creating anything.
         type: boolean
@@ -200,10 +204,15 @@ jobs:
           echo "dry run: notes from $NOTES_SOURCE"
           echo "dry run: would attach ${ROCK_SPEC:-no rockspec}"
           echo "dry run: would publish to LuaRocks: ${{ inputs.publish_luarocks }}"
+          if [ -n "${LUAROCKS_API_KEY:-}" ]; then
+            echo "dry run: LUAROCKS_API_KEY is configured"
+          else
+            echo "dry run: LUAROCKS_API_KEY is missing"
+          fi
           echo "dry run: nothing was created"
 
       - name: Create the GitHub release
-        if: ${{ !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && !inputs.publish_only }}
         env:
           TAG: ${{ steps.version.outputs.tag }}
           PACKAGE: ${{ inputs.package }}
@@ -225,7 +234,7 @@ jobs:
 
       - name: Decide whether to publish to LuaRocks
         id: luarocks
-        if: ${{ inputs.publish_luarocks && !inputs.dry_run }}
+        if: ${{ (inputs.publish_luarocks || inputs.publish_only) && !inputs.dry_run }}
         env:
           ROCK_SPEC: ${{ steps.verify.outputs.rockspec }}
         run: |
